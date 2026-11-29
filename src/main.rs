@@ -1,15 +1,12 @@
 use anyhow::{Context, Result, anyhow};
 use log::{error, info, warn};
 use reqwest::Client;
-use rustls::pki_types::ServerName;
 use serde::Deserialize;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Notify, RwLock};
-use tokio_rustls::TlsConnector;
 
 mod record_hook;
-mod tunnel;
 
 // ---------- 外网 API 列表 ----------
 const API_URLS: &[&str] = &["https://ip.3322.net", "https://ip.automate.org.cn"];
@@ -73,49 +70,6 @@ struct Config {
 
     ip_echo_api: Option<String>,
 
-    // ---------- TLS 隧道配置（可选） ----------
-    #[serde(default)]
-    tunnel_enable: bool,
-
-    #[serde(default = "default_tunnel_local_addr")]
-    tunnel_local_addr: String,
-
-    #[serde(default)]
-    tunnel_remote_addr: String,
-
-    #[serde(default = "default_tunnel_server_name")]
-    tunnel_server_name: String,
-
-    #[serde(default)]
-    tunnel_ca_cert: Option<String>,
-
-    #[serde(default)]
-    tunnel_client_cert: Option<String>,
-
-    #[serde(default)]
-    tunnel_client_key: Option<String>,
-
-    #[serde(default = "default_tunnel_max_connections")]
-    tunnel_max_connections: usize,
-
-    #[serde(default = "default_tunnel_idle_timeout_secs")]
-    tunnel_idle_timeout_secs: u64,
-
-    #[serde(default = "default_tunnel_connect_timeout_secs")]
-    tunnel_connect_timeout_secs: u64,
-
-    #[serde(default = "default_tunnel_retry_delay_secs")]
-    tunnel_retry_delay_secs: u64,
-
-    #[serde(default = "default_tunnel_max_retry_delay_secs")]
-    tunnel_max_retry_delay_secs: u64,
-
-    #[serde(default = "default_tunnel_buffer_size")]
-    tunnel_buffer_size: usize,
-
-    #[serde(default)]
-    tunnel_disable_tls_resumption: bool,
-
     // ---------- 录像 hook 服务（可选） ----------
     #[serde(default)]
     record_hook_enable: bool,
@@ -157,30 +111,6 @@ fn default_ip_refresh_interval() -> u64 {
 }
 fn default_enable_rtc() -> bool {
     true
-}
-fn default_tunnel_local_addr() -> String {
-    "127.0.0.1:3003".to_string()
-}
-fn default_tunnel_server_name() -> String {
-    "tunnel.example.com".to_string()
-}
-fn default_tunnel_max_connections() -> usize {
-    100
-}
-fn default_tunnel_idle_timeout_secs() -> u64 {
-    300
-}
-fn default_tunnel_connect_timeout_secs() -> u64 {
-    10
-}
-fn default_tunnel_retry_delay_secs() -> u64 {
-    2
-}
-fn default_tunnel_max_retry_delay_secs() -> u64 {
-    30
-}
-fn default_tunnel_buffer_size() -> usize {
-    64 * 1024
 }
 fn default_hook_listen() -> String {
     "127.0.0.1:3004".into()
@@ -472,7 +402,8 @@ async fn resolve_server_id(
 }
 
 // ---------- 更新 ZLM 的 rtc.externIP ----------
-async fn update_extern_ip(client: &Client, config: &Config, ip: &str) {
+/// 返回 true 表示真正设置成功（HTTP 200 且 ZLM 返回 code == 0）
+async fn update_extern_ip(client: &Client, config: &Config, ip: &str) -> bool {
     let url = format!(
         "{}/index/api/setServerConfig?secret={}",
         config.api_base, config.secret
@@ -483,21 +414,31 @@ async fn update_extern_ip(client: &Client, config: &Config, ip: &str) {
 
     match client.post(&url).json(&body).send().await {
         Ok(resp) => {
-            if resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            let code = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("code").and_then(|c| c.as_i64()));
+
+            if status.is_success() && code == Some(0) {
                 info!("Successfully updated rtc.externIP to {}", ip);
+                true
             } else {
                 warn!(
-                    "Failed to update rtc.externIP, HTTP {}",
-                    resp.status().as_u16()
+                    "Failed to update rtc.externIP, HTTP {} code={:?} body={}",
+                    status.as_u16(),
+                    code,
+                    text
                 );
+                false
             }
         }
         Err(e) => {
             warn!("Failed to update rtc.externIP: {:?}", e);
+            false
         }
     }
 }
-
 // ---------- 设置 ZLM 的 on_record_mp4 hook ----------
 /// 返回 true 表示真正设置成功（HTTP 200 且 ZLM 返回 code == 0）
 async fn set_record_hook(client: &Client, config: &Config) -> bool {
@@ -604,42 +545,6 @@ async fn report_status(
     Ok(())
 }
 
-// ---------- 构建 TLS 连接器 ----------
-fn build_tls_connector(config: &Config) -> Result<TlsConnector> {
-    let mut roots = rustls::RootCertStore::empty();
-    if let Some(ca) = &config.tunnel_ca_cert {
-        let bytes = std::fs::read(ca)?;
-        for c in rustls_pemfile::certs(&mut bytes.as_slice()) {
-            roots.add(c?)?;
-        }
-    } else {
-        for c in rustls_native_certs::load_native_certs()? {
-            roots.add(c)?;
-        }
-    }
-
-    let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
-    let mut client_config = match (&config.tunnel_client_cert, &config.tunnel_client_key) {
-        (Some(cert), Some(key)) => {
-            let cert_bytes = std::fs::read(cert)?;
-            let certs: Vec<_> =
-                rustls_pemfile::certs(&mut cert_bytes.as_slice()).collect::<Result<Vec<_>, _>>()?;
-
-            let key_bytes = std::fs::read(key)?;
-            let key = rustls_pemfile::private_key(&mut key_bytes.as_slice())?
-                .ok_or_else(|| anyhow!("Invalid client key"))?;
-            builder.with_client_auth_cert(certs, key)?
-        }
-        _ => builder.with_no_client_auth(),
-    };
-
-    if config.tunnel_disable_tls_resumption {
-        client_config.resumption = rustls::client::Resumption::disabled();
-    }
-
-    Ok(TlsConnector::from(Arc::new(client_config)))
-}
-
 // ---------- 持续运行主循环 ----------
 async fn run_loop(
     client: &Client,
@@ -657,6 +562,12 @@ async fn run_loop(
     let mut cached_ip: Option<String> = None;
     let mut url_index = 0;
 
+    // 最后一次「成功」推给 ZLM 的 externIP。与 cached_ip 完全解耦，
+    // 避免 report_tick 抢先设置 cached_ip 后，externIP 再也不推。
+    let mut last_pushed_extern_ip: Option<String> = None;
+    // 追踪 ZLM 是否曾经离线：离线 → 在线时强制重推，覆盖 ZLM 重启丢配置的情况
+    let mut zlm_was_offline = false;
+
     loop {
         tokio::select! {
             _ = shutdown.notified() => {
@@ -665,7 +576,6 @@ async fn run_loop(
             }
 
             _ = report_tick.tick() => {
-                // mediaServerId 优先，其次配置 SERVER_ID，都没有则跳过本次上报
                 let sid = match resolve_server_id(client, config, &media_server_id).await {
                     Some(id) => id,
                     None => {
@@ -674,7 +584,6 @@ async fn run_loop(
                     }
                 };
 
-                // version 每次都实测：ZLM 挂了就是 "offline"
                 let ver = resolve_version(client, config, &version).await;
 
                 if cached_ip.is_none() {
@@ -701,18 +610,22 @@ async fn run_loop(
                     None => continue,
                 };
 
-                // version 每次都实测
                 let ver = resolve_version(client, config, &version).await;
+
+                // ZLM 离线 → 恢复：清掉「已推」标记，让它重新推一次
+                let zlm_offline_now = ver == "offline";
+                if zlm_was_offline && !zlm_offline_now {
+                    info!("ZLM recovered from offline, will re-push rtc.externIP");
+                    last_pushed_extern_ip = None;
+                }
+                zlm_was_offline = zlm_offline_now;
 
                 match get_public_ip(client, config, &mut url_index).await {
                     Ok(ip) => {
+                        // ---- 1. IP 变化 → 立即上报 ----
                         if cached_ip.as_ref() != Some(&ip) {
                             info!("Public IP changed from {:?} to {}", cached_ip, ip);
                             cached_ip = Some(ip.clone());
-
-                            if config.enable_rtc_extern_ip_update {
-                                update_extern_ip(client, config, &ip).await;
-                            }
 
                             if let Err(e) =
                                 report_status(client, config, &sid, &ip, &ver).await
@@ -722,7 +635,16 @@ async fn run_loop(
                                 info!("Immediate report after IP change sent.");
                             }
                         } else {
-                            cached_ip = Some(ip);
+                            cached_ip = Some(ip.clone());
+                        }
+
+                        // ---- 2. externIP 独立推送（不再依赖 cached_ip 比较） ----
+                        if config.enable_rtc_extern_ip_update
+                            && last_pushed_extern_ip.as_deref() != Some(ip.as_str())
+                        {
+                            if update_extern_ip(client, config, &ip).await {
+                                last_pushed_extern_ip = Some(ip.clone());
+                            }
                         }
                     }
                     Err(e) => {
@@ -891,55 +813,6 @@ async fn main() -> Result<()> {
                 };
             }
         });
-    }
-
-    // ---------- TLS 隧道 ----------
-    if config.tunnel_enable {
-        if config.tunnel_remote_addr.is_empty() {
-            return Err(anyhow!(
-                "TUNNEL_REMOTE_ADDR must be set when tunnel is enabled"
-            ));
-        }
-
-        let mut addrs = tokio::net::lookup_host(&config.tunnel_remote_addr)
-            .await
-            .context("Invalid TUNNEL_REMOTE_ADDR")?;
-        if addrs.next().is_none() {
-            return Err(anyhow!("TUNNEL_REMOTE_ADDR did not resolve to any address"));
-        }
-
-        let server_name = ServerName::try_from(config.tunnel_server_name.clone())
-            .map_err(|e| anyhow!("Invalid tunnel server name: {}", e))?;
-        let connector = build_tls_connector(&config)?;
-        let tunnel_auth_token = std::env::var("TUNNEL_AUTH_TOKEN")
-            .ok()
-            .filter(|s| !s.is_empty());
-        let tunnel_cfg = Arc::new(tunnel::TunnelConfig {
-            local_addr: config.tunnel_local_addr.clone(),
-            remote_addr: config.tunnel_remote_addr.clone(),
-            server_name,
-            connector,
-            max_connections: config.tunnel_max_connections,
-            idle_timeout: (config.tunnel_idle_timeout_secs > 0)
-                .then(|| Duration::from_secs(config.tunnel_idle_timeout_secs)),
-            connect_timeout: Duration::from_secs(config.tunnel_connect_timeout_secs),
-            retry_delay: Duration::from_secs(config.tunnel_retry_delay_secs),
-            max_retry_delay: Duration::from_secs(config.tunnel_max_retry_delay_secs),
-            buffer_size: config.tunnel_buffer_size,
-            auth_token: tunnel_auth_token,
-        });
-
-        let shutdown_clone = shutdown.clone();
-        tokio::spawn(async move {
-            if let Err(e) = tunnel::run_tls_tunnel(tunnel_cfg, shutdown_clone).await {
-                log::error!("TLS tunnel failed: {}", e);
-            }
-        });
-
-        info!(
-            "TLS tunnel enabled: {} -> {}",
-            config.tunnel_local_addr, config.tunnel_remote_addr
-        );
     }
 
     run_loop(&client, &config, shutdown, media_server_id, version).await;
