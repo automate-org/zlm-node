@@ -322,7 +322,7 @@ cat /proc/$(pgrep -f gbhub-mgr)/environ | tr '\0' '\n' | grep '^NODE_REPORT_TOKE
 
 zlm-node 不再内置隧道功能，因为 **mgr 会自动设置 ZLM 的回调地址**——回调目标由 mgr 下发，不需要在 zlm-node 侧固定隧道监听地址。需要跨网络转发 Hook 请求时，可选择**防火墙**（端口映射/放行）、**WG** 或 **PTHub** 实现。
 
-> **PTHub 的适用条件**：gbhub-sip 与 gbhub-mgr 同机部署时，回调地址固定为 `127.0.0.1`，此时可以选择 PTHub；若两者不同机，回调地址不再固定，PTHub 无法适配，应改用防火墙或 WG。
+> **PTHub 的适用条件**：gbhub-sip 与 gbhub-mgr 同机部署时，回调地址固定为 `127.0.0.1`，此时可以选择 PTHub；单机部署下，PTHub 的搭建与维护也更简单。若两者不同机，回调地址不再固定，PTHub 无法适配，应改用防火墙或 WG。
 
 ### 隧道开销实测
 
