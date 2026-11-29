@@ -320,9 +320,9 @@ cat /proc/$(pgrep -f gbhub-mgr)/environ | tr '\0' '\n' | grep '^NODE_REPORT_TOKE
 
 ## 隧道（由防火墙或 WG 实现）
 
-zlm-node 不再内置隧道功能。若需要将 ZLMediaKit 的 Hook 请求转发到远程管理平台，请通过**防火墙**（端口映射/放行）或 **WG** 实现。
+zlm-node 不再内置隧道功能，因为 **mgr 会自动设置 ZLM 的回调地址**——回调目标由 mgr 下发，不需要在 zlm-node 侧固定隧道监听地址。若确实需要跨网络转发 Hook 请求，请通过**防火墙**（端口映射/放行）或 **WG** 等透明方式实现。
 
-> **为什么不用 PTHub**：mgr 会自动设置 ZLM 的回调地址，而 PTHub 的地址是固定配置，无法随 mgr 下发的回调地址变化，因此不适用。
+> **为什么不用 PTHub**：PTHub 的地址是固定配置，无法随 mgr 下发的回调地址变化，因此不适用。
 
 ### 隧道开销实测
 
