@@ -13,7 +13,7 @@
 - ✅ 支持自定义 IP 获取服务地址（`IP_ECHO_API`）
 - ✅ 内置公共 IP 查询 API 作为后备，确保高可用
 - ✅ 支持 TLS 证书校验开关（自签名场景）
-- ✅ TLS 隧道由 PTHub 或 WG 实现（zlm-node 不再内置隧道功能）
+- ✅ TLS 隧道由 PTHub 实现（zlm-node 不再内置隧道功能）
 - ✅ 低资源占用，适合嵌入式或家庭设备部署
 - ✅ **启动时自动从 ZLM 拉取 `mediaServerId` 作为节点标识，拿到后永久缓存**
 - ✅ **每次上报前实测 ZLM 版本；ZLM 挂了就上报 `version="offline"`，上级据此判断 ZLM 离线**
@@ -246,7 +246,7 @@ export RECORD_S3_ENABLE=false
 
 **两条独立路径，互不干扰。**
 
-> **TLS 隧道**：zlm-node 不再内置，改由 **PTHub** 或 **WG** 实现（详见下文）。
+> **TLS 隧道**：zlm-node 不再内置，改由 **PTHub** 实现（详见下文）。
 
 ---
 
@@ -318,9 +318,9 @@ cat /proc/$(pgrep -f gbhub-mgr)/environ | tr '\0' '\n' | grep '^NODE_REPORT_TOKE
 
 ---
 
-## TLS 隧道（由 PTHub 或 WG 实现）
+## TLS 隧道（由 PTHub 实现）
 
-zlm-node 不再内置 TLS 隧道功能。若需要将 ZLMediaKit 的 Hook 请求通过加密隧道转发到远程管理平台，请使用 **PTHub** 或 **WG** 实现。
+zlm-node 不再内置 TLS 隧道功能。若需要将 ZLMediaKit 的 Hook 请求通过 TLS 加密隧道转发到远程管理平台，请使用 **PTHub** 实现。
 
 ---
 
