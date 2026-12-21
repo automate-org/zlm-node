@@ -15,11 +15,14 @@ blake3 = "1"
 getrandom = "0.4"
 
 tokio = { version = "1.38", features = [
-    "rt-multi-thread", "net", "time", "macros", "signal", "sync", "fs", "io-util"
+    "rt-multi-thread", "net", "time", "macros", "signal", "sync", "fs", "io-util", "process"
 ] }
 
 # 流式上传用
 tokio-util = { version = "0.7", features = ["io"] }
+
+# 录像缩略图 base64 编码
+base64 = "0.22"
 
 # HTTP server
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }

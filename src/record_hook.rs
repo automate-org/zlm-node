@@ -23,6 +23,12 @@ pub struct HookState {
     /// NODE_TOKEN 的 hash（含盐），由 main 计算好后传入。
     /// 这里不持有明文 token，减少内存泄漏面。
     pub node_token_hash: String,
+    /// ffmpeg 可执行文件路径（录像缩略图用）
+    pub ffmpeg_bin: String,
+    /// 限制缩略图 ffmpeg 并发，避免录像密集时段抢占 CPU
+    pub ffmpeg_sem: Arc<tokio::sync::Semaphore>,
+    /// 是否生成录像缩略图（默认 true，可通过 RECORD_THUMB_ENABLE=false 关闭）
+    pub thumb_enable: bool,
 }
 
 pub fn router(state: Arc<HookState>) -> Router {
@@ -95,6 +101,28 @@ async fn do_upload_and_notify(state: Arc<HookState>, body: Value) -> Result<()> 
 
     let local_path = std::path::Path::new(&file_path);
 
+    // ── 0. 从本地录像生成缩略图（JPEG base64，随事件上报给 mgr）──
+    let thumb_base64 = if state.thumb_enable && local_path.exists() {
+        match generate_thumbnail(&state, &file_path).await {
+            Some(bytes) => {
+                use base64::Engine as _;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                info!(
+                    "[record] thumbnail generated ({} bytes) for {}",
+                    bytes.len(),
+                    file_path
+                );
+                b64
+            }
+            None => {
+                warn!("[record] thumbnail generation failed for {}", file_path);
+                String::new()
+            }
+        }
+    } else {
+        String::new()
+    };
+
     // 把 ZLM 的数字时间戳转成 mgr 期望的格式
     //   ZLM hook 的 start_time 是秒级 int
     //   time_len 是秒数（float）
@@ -151,6 +179,7 @@ async fn do_upload_and_notify(state: Arc<HookState>, body: Value) -> Result<()> 
         p["play_url"] = json!(final_play_url);
         p["s3_uploaded"] = json!(s3_uploaded);
         p["relative_url"] = json!(local_relative_url);
+        p["thumb_base64"] = json!(thumb_base64);
         // node_id = mediaServerId
         p["node_id"] = json!(server_id);
 
@@ -209,6 +238,43 @@ async fn do_upload_and_notify(state: Arc<HookState>, body: Value) -> Result<()> 
     }
 
     Ok(())
+}
+
+/// 用 ffmpeg 截取本地录像首帧生成 JPEG 缩略图 bytes
+async fn generate_thumbnail(state: &HookState, file_path: &str) -> Option<Vec<u8>> {
+    let _permit = state.ffmpeg_sem.acquire().await.ok()?;
+    for ss in ["0.5", "0"] {
+        let mut cmd = tokio::process::Command::new(&state.ffmpeg_bin);
+        cmd.arg("-hide_banner")
+            .arg("-loglevel")
+            .arg("error")
+            .arg("-ss")
+            .arg(ss)
+            .arg("-i")
+            .arg(file_path)
+            .arg("-an")
+            .arg("-frames:v")
+            .arg("1")
+            .arg("-vf")
+            .arg("scale=480:-2")
+            .arg("-q:v")
+            .arg("5")
+            .arg("-f")
+            .arg("image2pipe")
+            .arg("-vcodec")
+            .arg("mjpeg")
+            .arg("-")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
+            Ok(Ok(out)) if out.status.success() && !out.stdout.is_empty() => {
+                return Some(out.stdout);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// 上传录像到 S3（流式，避免大文件占内存）

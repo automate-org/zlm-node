@@ -143,6 +143,8 @@ note: hash computed with NODE_TOKEN_SALT (keyed blake3)   ← 仅在带盐时出
 | RECORD_S3_ENABLE | false | 是否上传录像到 S3（关闭时只通知 mgr，本地保留） |
 | RECORD_KEEP_ON_FAILURE | true | S3 上传失败时是否保留本地文件 |
 | RECORD_HOOK_SYNC_INTERVAL_SECS | 60 | 定期兜底重设 ZLM hook 的间隔（秒），最小 10s |
+| FFMPEG_BIN | ffmpeg | 生成录像缩略图使用的 ffmpeg 可执行文件（默认走 PATH） |
+| RECORD_THUMB_ENABLE | true | 是否生成录像缩略图；设为 `false` 时不上报 `thumb_base64` |
 
 > 录像 hook 调用 mgr 的 `presign-record` / `on-record-event` 内部接口时，**用 `NODE_TOKEN` 认证**（`X-Node-Token` 头），无需单独配 `INTERNAL_API_TOKEN`。
 
@@ -181,8 +183,8 @@ export HTTP_FMP4_BASE="https://{ip}:9443/live/"
 4. **指数退避兜底重设**（ZLM 慢启动或重启后自动补上）
 5. 收到 hook 后：
    - 立即返回 `200`（不阻塞 ZLM）
-   - 后台：调 mgr 拿 presigned URL → 流式上传 S3 → 通知 mgr 落库
-   - **S3 关闭时**：跳过上传，本地保留，仅通知 mgr
+   - 后台：用本地录像 ffmpeg 生成缩略图（JPEG，默认开启，`RECORD_THUMB_ENABLE=false` 可关闭）→ 调 mgr 拿 presigned URL → 流式上传 S3 → 通知 mgr 落库（缩略图以 `thumb_base64` 随事件上报）
+   - **S3 关闭时**：跳过上传，本地保留，仅通知 mgr（缩略图照常生成并上报）
 
 ### 节点标识获取优先级（hook 请求内）
 
@@ -199,11 +201,12 @@ ZLM 录完 → hook → zlm-node (127.0.0.1:3004)
 zlm-node 立即返回 200
   ↓
 后台：
-  ① 调 mgr /api/internal/presign-record 拿 S3 presigned URL
-  ② 流式 PUT 文件到 S3
-  ③ 通知 mgr /api/internal/on-record-event（带 S3 URL 或本地相对路径）
+  ① 用本地录像 ffmpeg 截取首帧生成 JPEG 缩略图
+  ② 调 mgr /api/internal/presign-record 拿 S3 presigned URL
+  ③ 流式 PUT 文件到 S3
+  ④ 通知 mgr /api/internal/on-record-event（带 S3 URL 或本地相对路径 + thumb_base64 缩略图）
   ↓
-mgr 写 DB + 处理客户回调
+mgr 写 DB + 保存缩略图（static/record_thumbs/）+ 处理客户回调
 ```
 
 ### 启用示例

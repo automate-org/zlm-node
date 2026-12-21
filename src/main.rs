@@ -89,6 +89,14 @@ struct Config {
     /// 是否启用 S3 上传（默认 false）
     #[serde(default = "default_record_s3_enable")]
     record_s3_enable: bool,
+
+    /// ffmpeg 可执行文件路径（录像缩略图用）
+    #[serde(default = "default_ffmpeg_bin")]
+    ffmpeg_bin: String,
+
+    /// 是否生成录像缩略图（默认 true）
+    #[serde(default = "default_record_thumb_enable")]
+    record_thumb_enable: bool,
 }
 
 fn default_api_base() -> String {
@@ -126,6 +134,12 @@ fn default_record_hook_sync_interval() -> u64 {
 }
 fn default_record_s3_enable() -> bool {
     false
+}
+fn default_ffmpeg_bin() -> String {
+    "ffmpeg".into()
+}
+fn default_record_thumb_enable() -> bool {
+    true
 }
 
 // ---------- 工具函数 ----------
@@ -765,6 +779,9 @@ async fn main() -> Result<()> {
             fallback_server_id: config.server_id.clone(),
             // 传 hash，不传明文
             node_token_hash: hashed_node_token(&config).to_string(),
+            ffmpeg_bin: config.ffmpeg_bin.clone(),
+            ffmpeg_sem: Arc::new(tokio::sync::Semaphore::new(2)),
+            thumb_enable: config.record_thumb_enable,
         });
 
         let app = record_hook::router(hook_state);
